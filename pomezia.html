@@ -1139,6 +1139,9 @@ let S = defS();
 let _excelPreviewData = [];
 let _saving = false;
 let _saveTimer = null;
+// Sede passata alla nuova piattaforma (B3): le presenze arrivano da lì e qui sono in sola lettura.
+// Lo garantiscono anche le regole del database; questo evita di perdere il lavoro senza saperlo.
+let _presenzeLette = null;
 
 function defS(){
   return {
@@ -1217,6 +1220,22 @@ function saveS(){
   if(_saveTimer) clearTimeout(_saveTimer);
   _saveTimer = setTimeout(async ()=>{
     try {
+      if(S.passata){
+        if(JSON.stringify([S.dipendenti,S.entries,S.saldi])!==_presenzeLette){
+          [S.dipendenti,S.entries,S.saldi]=JSON.parse(_presenzeLette);
+          ridisegna();
+          alert('Le presenze di questa sede si inseriscono nella nuova piattaforma: qui sono in sola lettura.\nLa modifica alle presenze non è stata salvata.');
+        }
+        await setDoc(DOCREF, {
+          reparti:    S.reparti,
+          mansioni:   S.mansioni||defS().mansioni,
+          produzione: S.produzione||{},
+          tempistiche: S.tempistiche||{},
+          updatedAt:  new Date().toISOString()
+        }, {merge:true});
+        setStatus('ok');
+        return;
+      }
       await setDoc(DOCREF, {
         dipendenti: S.dipendenti,
         entries:    S.entries,
@@ -1238,6 +1257,32 @@ function saveS(){
 // ════════════════════════════════════════════════════
 //  LISTENER REALTIME — aggiorna UI quando cambia da altro PC
 // ════════════════════════════════════════════════════
+// Aggiorna la sezione attiva
+function ridisegna(){
+  const active=document.querySelector('.sec.active');
+  if(active){
+    const id=active.id.replace('s-','');
+    if(id==='dashboard')    renderDash();
+    if(id==='calendario')   renderCal();
+    if(id==='personale')    renderPersonale();
+    if(id==='registro')     renderReg();
+    if(id==='previsionale') calcPrev();
+    if(id==='riepilogo')    renderRiepilogo();
+    if(id==='performance')  renderPerformance();
+  }
+}
+
+function mostraPassata(){
+  let b=document.getElementById('bannerPassata');
+  if(!S.passata){ if(b) b.remove(); return; }
+  if(b) return;
+  b=document.createElement('div');
+  b.id='bannerPassata';
+  b.style.cssText='background:var(--warn);color:#fff;padding:6px 14px;font-size:13px;text-align:center;font-weight:600';
+  b.innerHTML='Presenze in sola lettura: si inseriscono nella <a href="https://ivs.hubconnect.cloud/presenze" target="_blank" rel="noopener" style="color:#fff;text-decoration:underline">nuova piattaforma</a>';
+  document.body.prepend(b);
+}
+
 function startListener(){
   onSnapshot(DOCREF, (snap)=>{
     if(!snap.exists()) return;
@@ -1250,19 +1295,11 @@ function startListener(){
     S.mansioni   = d.mansioni   || defS().mansioni;
     S.produzione = d.produzione || {};
     S.tempistiche = d.tempistiche || {};
+    S.passata = d.passata===true;
+    _presenzeLette = JSON.stringify([S.dipendenti, S.entries, S.saldi]);
+    mostraPassata();
     setStatus('ok');
-    // Aggiorna la sezione attiva
-    const active=document.querySelector('.sec.active');
-    if(active){
-      const id=active.id.replace('s-','');
-      if(id==='dashboard')    renderDash();
-      if(id==='calendario')   renderCal();
-      if(id==='personale')    renderPersonale();
-      if(id==='registro')     renderReg();
-      if(id==='previsionale') calcPrev();
-      if(id==='riepilogo')    renderRiepilogo();
-      if(id==='performance')  renderPerformance();
-    }
+    ridisegna();
   }, (err)=>{
     console.error('Firestore listener error:', err);
     setStatus('err');
@@ -3109,6 +3146,7 @@ async function eseguiTrasferimento(){
   const mans=document.getElementById('trMans').value;
   const d=S.dipendenti.find(x=>x.id===id);
   if(!d||!fil||!data||!rep||!_trDest){alert('Compila dipendente, filiale, data e reparto.');return;}
+  if(S.passata){alert('Le presenze di questa sede si gestiscono nella nuova piattaforma: il trasferimento si fa lì.');return;}
   const num=k=>parseFloat(document.getElementById(k).value)||0;
   const cut=trGiornoPrima(data);
   if(!confirm(`Trasferire ${d.nome} da ${FILIALI[DOCREF.id]} a ${FILIALI[fil]} dal ${fmtData(data)}?\n\nA ${FILIALI[DOCREF.id]} risulterà in forza fino al ${fmtData(cut)}.`)) return;
@@ -3118,6 +3156,7 @@ async function eseguiTrasferimento(){
     const snap=await getDoc(destRef);
     if(!snap.exists()) throw new Error('archivio di destinazione non trovato');
     const dd=snap.data();
+    if(dd.passata===true) throw new Error(FILIALI[fil]+' è passata alla nuova piattaforma: il trasferimento si fa lì');
     const dDip=dd.dipendenti||[], dEnt=dd.entries||[], dSal=dd.saldi||{};
     if(dDip.some(x=>!x.cessato && (x.nome||'').toUpperCase()===d.nome.toUpperCase())
        && !confirm(`In ${FILIALI[fil]} esiste già un dipendente attivo con nome "${d.nome}". Continuare comunque?`)) {btn.disabled=false;btn.textContent='↔ Trasferisci';return;}
