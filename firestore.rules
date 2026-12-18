@@ -1,7 +1,10 @@
 rules_version = '2';
 // Programma presenze — accesso con utenza personale (B0, Progetto R2-IVS).
 // Ruoli in utenti/{uid}: admin = tutto + utenti · editor = legge e modifica · viewer = legge.
+// servizio = la nuova piattaforma: legge tutto, scrive solo le presenze dei documenti stato/{sede}.
 // Nessun accesso senza login e utenza attiva.
+// Sede passata alla nuova piattaforma (stato/{sede}.passata == true, B3): le presenze (dipendenti, entries, saldi)
+// le scrive solo la piattaforma; il resto del documento (produzione, tempistiche, reparti, mansioni) resta modificabile.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -31,10 +34,23 @@ service cloud.firestore {
       allow read: if ruolo(['admin']);
     }
 
+    // Archivio presenze di ogni sede
+    function presenze() { return ['dipendenti', 'entries', 'saldi', 'passata', 'passataIl']; }
+    function toccate() {
+      return request.method == 'create' ? request.resource.data.keys().toSet()
+                                        : request.resource.data.diff(resource.data).affectedKeys();
+    }
+    function passata() { return request.method != 'create' && resource.data.get('passata', false) == true; }
+    match /stato/{sede} {
+      allow read: if attivo();
+      allow write: if (ruolo(['admin', 'editor']) && !toccate().hasAny(passata() ? presenze() : ['passata', 'passataIl']))
+                   || (ruolo(['servizio']) && request.method == 'update' && toccate().hasOnly(presenze()));
+    }
+
     // Tutti gli altri dati del programma
     match /{raccolta}/{resto=**} {
       allow read: if attivo() && !(raccolta in ['utenti', 'accessi']);
-      allow write: if ruolo(['admin', 'editor']) && !(raccolta in ['utenti', 'accessi']);
+      allow write: if ruolo(['admin', 'editor']) && !(raccolta in ['utenti', 'accessi', 'stato']);
     }
   }
 }
